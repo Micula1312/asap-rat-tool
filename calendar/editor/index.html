@@ -236,7 +236,13 @@ function printCompatibleText(live,clone){
     const a=originals[i], b=copies[i]; if(!b)continue;
     const st=getComputedStyle(a);
     const txt=(a.textContent||'').trim();
-    if(/^(WORK HARD|POSE HARDER|WORK HARD\s+POSE HARDER)$/i.test((a.closest('.element')?.textContent||txt).trim()))continue;
+    const preserveTitle=/^(WORK HARD|POSE HARDER|WORK HARD\s+POSE HARDER)$/i.test((a.closest('.element')?.textContent||txt).trim());
+    if(preserveTitle){
+      b.style.setProperty('-webkit-text-stroke-width','0px','important');
+      b.style.setProperty('text-shadow','none','important');
+      b.style.setProperty('font-synthesis','none','important');
+      continue;
+    }
     const suspect=/^(WORK HARD|POSE HARDER|NO NO NO)$/i.test(txt)||/[★☆♡]/u.test(txt);
     if(suspect && (a.matches('.element,text,tspan,textPath') || [...a.childNodes].some(n=>n.nodeType===3&&n.nodeValue.trim()))){
       b.style.setProperty('font-family','Arial, sans-serif','important');
