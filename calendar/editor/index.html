@@ -235,6 +235,12 @@ function printCompatibleText(live,clone){
   for(let i=0;i<originals.length;i++){
     const a=originals[i], b=copies[i]; if(!b)continue;
     const st=getComputedStyle(a);
+    const txt=(a.textContent||'').trim();
+    const suspect=/^(WORK HARD|POSE HARDER|NO NO NO)$/i.test(txt)||/[★☆♡]/u.test(txt);
+    if(suspect && (a.matches('.element,text,tspan,textPath') || [...a.childNodes].some(n=>n.nodeType===3&&n.nodeValue.trim()))){
+      b.style.setProperty('font-family','Arial, sans-serif','important');
+      b.style.setProperty('font-synthesis','none','important');
+    }
     if(a.namespaceURI===ns){
       if(!a.matches('text,tspan'))continue;
       const width=parseFloat(st.strokeWidth)||0;
@@ -250,7 +256,7 @@ function printCompatibleText(live,clone){
         }
         b.style.setProperty('stroke','none','important');
       }
-      if(/[★☆♡]/u.test(a.textContent))b.style.setProperty('font-family','Segoe UI Symbol, Arial, sans-serif','important');
+      if(/[★☆♡]/u.test(a.textContent))b.style.setProperty('font-family','Arial, sans-serif','important');
       continue;
     }
     const width=parseFloat(st.webkitTextStrokeWidth)||0;
@@ -266,7 +272,7 @@ function printCompatibleText(live,clone){
       const frag=document.createDocumentFragment();
       for(const part of node.nodeValue.split(/([★☆♡])/u)){
         if(!part)continue;
-        if(/^[★☆♡]$/u.test(part)){const span=document.createElement('span');span.style.fontFamily='Segoe UI Symbol, Arial, sans-serif';span.textContent=part;frag.append(span)}
+        if(/^[★☆♡]$/u.test(part)){const span=document.createElement('span');span.style.cssText='display:inline-block;width:0.9em;height:0.9em;vertical-align:-0.08em;letter-spacing:0';const icon=document.createElementNS(ns,'svg');icon.setAttribute('viewBox','0 0 100 100');icon.style.cssText='width:100%;height:100%;display:block;overflow:visible';const p=document.createElementNS(ns,'path');p.setAttribute('d',part==='♡'?'M50 89 C42 80 7 55 7 30 C7 4 38 1 50 24 C62 1 93 4 93 30 C93 55 58 80 50 89Z':'M50 3 L61 36 L96 36 L68 57 L79 91 L50 70 L21 91 L32 57 L4 36 L39 36 Z');p.setAttribute('fill',part==='★'?'currentColor':'none');p.setAttribute('stroke','currentColor');p.setAttribute('stroke-width',part==='★'?'0':'6');icon.append(p);span.append(icon);frag.append(span)}
         else frag.append(document.createTextNode(part));
       }
       node.replaceWith(frag);
