@@ -1,0 +1,41 @@
+# ASAP — Print Safe (local)
+
+The older PDF export uses the browser print pipeline and special workarounds for stroked, glossy and image-filled text. Some combinations (especially multi-line and rotated text) can fall through to fragile PDF effects. **Print Safe** renders the original screen composition with Chromium instead, at the selected physical size and pixel density, and writes one opaque image per page. It does not change the stored project.
+
+## Windows / PowerShell
+
+From the repository folder:
+
+```powershell
+git pull
+py -m pip install -r tools/requirements-print-safe.txt
+py -m playwright install chromium
+```
+
+Stop the old local web server (Ctrl+C in its terminal), then:
+
+```powershell
+py tools/print_safe.py --port 8080 --dpi 450
+```
+
+Use the **same origin** as your previous project, e.g. http://localhost:8080/calendar/editor/ (not 127.0.0.1 if you previously used localhost). Keep the server running. Hard reload Ctrl+F5. Save your project JSON before export; it is a layout backup, not a backup of IndexedDB photo pixels or local font files. Re-link the original photo folder and load local fonts again after a reload if needed. Review the composition and bleed in the editor.
+
+Choose PRINT > HIGH RES / ORIGINALS & BLEED, set the bleed to the exact supplier requirements. Then EXPORT / PRINT > PRINT SAFE / PAGE (LOCAL) for a one-page test. When satisfied, use PRINT SAFE / ALL (LOCAL). The browser downloads the finished RGB PDF. Default 450 dpi; 300 or 600 may be chosen at server startup. For a print-approved CMYK ICC file:
+
+```powershell
+py tools/print_safe.py --port 8080 --dpi 450 --icc "C:\path\to\printer-profile.icc"
+```
+
+This converts the composited sRGB pixels to the selected CMYK profile before PDF creation and includes that output profile. Do not apply a second rich-black or CMYK conversion blindly. Small black text in a raster CMYK export is not guaranteed to be K-only. A PDF/X certification is not asserted. Check trim/bleed requirements, total ink limit, requested profile and proofs with your printer. No rendering test replaces a physical proof.
+
+When using the online editor or a plain static server, Print Safe downloads an intermediate **job JSON**, not a PDF. Render it later:
+
+```powershell
+py tools/print_safe.py "C:\path\to\ASAP-2027-print-safe-job.json" --dpi 450 --output "ASAP-2027-PRINT-SAFE.pdf"
+```
+
+Treat that job JSON as private: it contains the artwork, originals linked for print, and locally loaded fonts. Do not commit it or share licensed fonts. The renderer is loopback-only.
+
+## Validation
+
+The writer reopens the finished PDF and checks page count, media/trim boxes, actual image resolution, color space and exactly one image per page without alpha masks or extended graphics states. Original fonts are rendered to pixels; no live fonts, masks, SVG filters or stroke interpretation are required by the PDF renderer. Inspect the completed pages visually before sending.
