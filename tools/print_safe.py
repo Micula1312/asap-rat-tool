@@ -9,6 +9,7 @@ import math
 import os
 import re
 import tempfile
+import struct
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17,7 +18,9 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parents[1]
 ASSET = re.compile(r'__ASAP_ASSET_(\d+)__')
 PT = 72 / 25.4
-MAX_JOB = 1024 * 1024 * 1024
+MAX_JOB = 4 * 1024 * 1024 * 1024
+MAX_MANIFEST = 32 * 1024 * 1024
+JOB_MAGIC = b"ASAPPRINT2\n"
 SCREEN_CSS = """
 html,body{margin:0!important;padding:0!important;display:block!important;overflow:hidden!important;background:white!important}
 body{height:auto!important}
@@ -31,7 +34,7 @@ body{height:auto!important}
 """
 
 def read_job(job):
-    if job.get('version') != 1:
+    if job.get('version') not in (1,2):
         raise ValueError('Unsupported print job version')
     w, h, bleed = (float(job[k]) for k in ('width_mm','height_mm','bleed_mm'))
     if not all(map(math.isfinite, (w,h,bleed))) or not (0 <= bleed <= 10 and abs(w-(210+2*bleed))<.01 and abs(h-(297+2*bleed))<.01):
@@ -39,6 +42,58 @@ def read_job(job):
     if not 1 <= len(job['pages']) <= 15:
         raise ValueError('Expected 1–15 calendar pages')
     return w,h,bleed
+
+def receive_job(stream, size, directory):
+    """Read the small layout manifest, then stream original binary assets to disk."""
+    if not 0 < size <= MAX_JOB:
+        raise ValueError('Invalid or oversized print package (4 GB maximum)')
+    def exact(n):
+        data=stream.read(n)
+        if len(data)!=n:
+            raise ValueError('Incomplete print job')
+        return data
+    prefix=exact(min(len(JOB_MAGIC),size))
+    if prefix!=JOB_MAGIC:
+        # Legacy JSON jobs remain supported; never accept arbitrary filesystem paths.
+        if size>1024*1024*1024:
+            raise ValueError('Legacy JSON job too large; export a new binary print job')
+        job=json.loads(prefix+exact(size-len(prefix)))
+        if job.get('version')!=1 or not all(isinstance(a,str) for a in job.get('assets',[])):
+            raise ValueError('Invalid legacy print job')
+        read_job(job)
+        return job
+    length=struct.unpack('>I',exact(4))[0]
+    if not 0<length<=MAX_MANIFEST or len(JOB_MAGIC)+4+length>size:
+        raise ValueError('Invalid print manifest length')
+    job=json.loads(exact(length))
+    if job.get('version')!=2:
+        raise ValueError('Invalid binary print job version')
+    read_job(job)
+    descriptors=job.get('assets',[])
+    if not isinstance(descriptors,list) or len(descriptors)>10000:
+        raise ValueError('Invalid asset list')
+    total=len(JOB_MAGIC)+4+length
+    for a in descriptors:
+        if not isinstance(a,dict) or type(a.get('size')) is not int or a['size']<=0:
+            raise ValueError('Invalid print asset size')
+        mime=a.get('type','')
+        if not isinstance(mime,str) or not re.fullmatch(r'[A-Za-z0-9!#$&^_.+\-]+/[A-Za-z0-9!#$&^_.+\-]+',mime):
+            raise ValueError('Invalid print asset type')
+        total+=a['size']
+    if total!=size:
+        raise ValueError('Print package size does not match manifest')
+    assets=[]
+    for i,a in enumerate(descriptors):
+        path=Path(directory)/f'asset-{i:05d}'
+        remaining=a['size']
+        with path.open('wb') as out:
+            while remaining:
+                chunk=exact(min(remaining,1024*1024))
+                out.write(chunk)
+                remaining-=len(chunk)
+        assets.append({'path':path,'type':a['type']})
+    job['assets']=assets
+    return job
 
 def render_html(job, page):
     def asset(match):
@@ -218,11 +273,15 @@ def render_job(job, dest, dpi=300, icc=None):
                     m=re.fullmatch(r'/asset/(\d+)',url.path)
                     if m:
                         data=encoded_assets[int(m[1])]
-                        header,payload=data.split(',',1)
-                        if not header.startswith('data:') or not header.endswith(';base64'):
-                            raise ValueError('Invalid embedded asset')
-                        route.fulfill(status=200,content_type=header[5:-7],body=base64.b64decode(payload,validate=True),
-                                      headers={'Access-Control-Allow-Origin':'*'})
+                        if job['version']==2:
+                            route.fulfill(status=200,content_type=data['type'],path=str(data['path']),
+                                          headers={'Access-Control-Allow-Origin':'*'})
+                        else:
+                            header,payload=data.split(',',1)
+                            if not header.startswith('data:') or not header.endswith(';base64'):
+                                raise ValueError('Invalid embedded asset')
+                            route.fulfill(status=200,content_type=header[5:-7],body=base64.b64decode(payload,validate=True),
+                                          headers={'Access-Control-Allow-Origin':'*'})
                         return
                 if url.scheme=='https' and (url.hostname in ('fonts.googleapis.com','fonts.gstatic.com') or (url.hostname=='api.qrserver.com' and url.path=='/v1/create-qr-code/')):
                     route.continue_()
@@ -261,7 +320,7 @@ def serve(port,dpi,icc):
     class Handler(SimpleHTTPRequestHandler):
         def do_GET(self):
             if self.path=='/__print_safe_status':
-                data=json.dumps({'print_safe':1,'dpi':dpi,'color':'CMYK' if icc else 'RGB','profile':profile_name}).encode('utf-8')
+                data=json.dumps({'print_safe':2,'dpi':dpi,'color':'CMYK' if icc else 'RGB','profile':profile_name}).encode('utf-8')
                 self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
             else: super().do_GET()
         def do_POST(self):
@@ -273,8 +332,8 @@ def serve(port,dpi,icc):
             try:
                 size=int(self.headers.get('Content-Length','0'))
                 if size<=0 or size>MAX_JOB: raise ValueError('Invalid or oversized print package')
-                job=json.loads(self.rfile.read(size))
                 with tempfile.TemporaryDirectory(prefix='asap-pdf-') as tmp:
+                    job=receive_job(self.rfile,size,tmp)
                     dest=Path(tmp)/'ASAP-2027-PRINT-SAFE.pdf'
                     render_job(job,dest,dpi,icc)
                     self.send_response(200);self.send_header('Content-Type','application/pdf');self.send_header('Content-Length',str(dest.stat().st_size));self.end_headers()
@@ -287,13 +346,19 @@ def serve(port,dpi,icc):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('job',nargs='?',type=Path,help='Print-safe job JSON (omit for local server)')
+    parser.add_argument('job',nargs='?',type=Path,help='Binary .asapjob or legacy JSON (omit for local server)')
     parser.add_argument('--output','-o',type=Path,default=Path('ASAP-2027-PRINT-SAFE.pdf'))
     parser.add_argument('--dpi',type=int,choices=(300,450,600),default=300)
     parser.add_argument('--icc',type=Path,help='CMYK ICC file or supplier PDF with an embedded CMYK output intent; omit for RGB master')
     parser.add_argument('--port',type=int,default=8080)
     args=parser.parse_args()
-    if args.job: render_job(json.loads(args.job.read_text(encoding='utf-8')),args.output,args.dpi,args.icc)
-    else: serve(args.port,args.dpi,args.icc)
+    if args.job:
+        with tempfile.TemporaryDirectory(prefix='asap-job-') as tmp:
+            with args.job.open('rb') as stream:
+                job=receive_job(stream,args.job.stat().st_size,tmp)
+            render_job(job,args.output,args.dpi,args.icc)
+    else:
+        try: serve(args.port,args.dpi,args.icc)
+        except KeyboardInterrupt: print('Print engine stopped.',flush=True)
 
 if __name__=='__main__': main()
