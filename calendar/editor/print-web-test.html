@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>ASAP Web Print compatibility test</title>
+<style>body{font:16px Arial;max-width:620px;margin:40px auto}pre{white-space:pre-wrap}button{padding:10px}</style>
+<h1>Web Print compatibility test</h1><p>Uses synthetic artwork only; nothing is uploaded.</p>
+<pre id="result">Running…</pre><button id="generate" disabled>Generate test PDF (RGB)</button><a id="download" hidden>Download</a>
+<script type="module">
+import {testBrowser,renderWebPrint} from './print-web.mjs';
+const result=document.getElementById('result'),button=document.getElementById('generate');
+try{await testBrowser();result.textContent='PASS: foreignObject, blend, opacity, CSS filter';button.disabled=false;}catch(e){result.textContent='FAIL: '+e.message;}
+button.onclick=async()=>{
+  try{
+    button.disabled=true;const c=document.createElement('canvas');c.width=50;c.height=50;const ctx=c.getContext('2d');ctx.fillStyle='#ff0000';ctx.fillRect(0,0,25,50);ctx.fillStyle='#00ff00';ctx.fillRect(25,0,25,50);
+    const photo=await new Promise(r=>c.toBlob(r));
+    const m={version:2,width_mm:216,height_mm:303,bleed_mm:3,assets:[{size:photo.size,type:photo.type}],stylesheets:[],css:'.sheet{font-family:Arial}',pages:[{name:'SMOKE',requiredFonts:[],html:'<div class="print-page" style="position:relative;width:216mm;height:303mm;background:#223344"><div class="sheet" style="position:absolute;left:3mm;top:3mm;width:210mm;height:297mm;background:#8795a1;overflow:hidden"><img src="__ASAP_ASSET_0__" style="width:100%;height:100%;object-fit:cover;opacity:.5"><div style="position:absolute;top:30%;left:10%;font-size:60px;color:#000;-webkit-text-stroke:2px #fff;text-shadow:0 0 15px white;mix-blend-mode:normal">Ho ho ho!</div></div></div>'}]};
+    const meta=new TextEncoder().encode(JSON.stringify(m)),h=new Uint8Array(15);h.set(new TextEncoder().encode('ASAPPRINT2\n'));new DataView(h.buffer).setUint32(11,meta.length);
+    const output=await renderWebPrint(new Blob([h,meta,photo]));
+    const a=document.getElementById('download');a.href=URL.createObjectURL(output.blob);a.download='ASAP-web-smoke.pdf';a.hidden=false;a.textContent='Download PDF / '+output.blob.size+' bytes';
+    result.textContent+='\nPASS: complete 300 DPI RGB PDF created.';
+  }catch(e){result.textContent+='\nFAIL: '+e.message;}finally{button.disabled=false;}
+};
+</script>
