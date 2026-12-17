@@ -34,14 +34,14 @@ py tools/print_safe.py --port 8080 --dpi 300 --icc "C:\path\to\supplier.pdf"
 
 Only its ICC profile is read; the supplier PDF artwork is never used. This converts the composited sRGB pixels to the selected CMYK profile before PDF creation and includes that output profile. Do not apply a second rich-black or CMYK conversion blindly. Small black text in a raster CMYK export is not guaranteed to be K-only. A PDF/X certification is not asserted. Check trim/bleed requirements, total ink limit, requested profile and proofs with your printer. No rendering test replaces a physical proof.
 
-GitHub Pages is static and cannot run the local Chromium/PDF engine. When using the online editor or a plain static server, the Print PDF buttons explicitly offer to download an intermediate **job JSON**, not a PDF. Render it later:
+GitHub Pages is static and cannot run the local Chromium/PDF engine. When using the online editor or a plain static server, the Print PDF buttons explicitly offer to download an intermediate **binary .asapjob**, not a PDF. Render it later:
 
 ```powershell
-py tools/print_safe.py "C:\path\to\ASAP-2027-print-safe-job.json" --dpi 300 --output "ASAP-2027-PRINT-SAFE.pdf"
+py tools/print_safe.py "C:\path\to\ASAP-2027-print-safe-job.asapjob" --dpi 300 --output "ASAP-2027-PRINT-SAFE.pdf"
 ```
 
-Treat that job JSON as private: it contains the artwork, originals linked for print, and locally loaded fonts. Do not commit it or share licensed fonts. The renderer is loopback-only.
+Treat that print job as private: it contains the artwork, originals linked for print, and locally loaded fonts. Do not commit it or share licensed fonts. The renderer is loopback-only.
 
 ## Validation
 
-The complete composited raster is mirrored into the requested bleed on all four sides and corners; no artwork inside the trim is changed by the reflection. The writer reopens the finished PDF and checks page count, media/trim boxes, actual image resolution, color space and exactly one image per page without alpha masks, live text commands or extended graphics states. If an image or required font fails to load, the export fails instead of producing a silently broken PDF. The Print panel displays the active local engine's DPI and color mode. Original fonts are rendered to pixels; no live fonts, masks, SVG filters or stroke interpretation are required by the PDF renderer. Inspect the completed pages visually before sending.
+Original assets are transferred as binary blobs in a streaming print job, eliminating the browser limit on a huge Base64 JSON string. Legacy JSON jobs are still accepted. The complete composited raster is mirrored into the requested bleed on all four sides and corners; no artwork inside the trim is changed by the reflection. The writer reopens the finished PDF and checks page count, media/trim boxes, actual image resolution, color space and exactly one image per page without alpha masks, live text commands or extended graphics states. If an image or required font fails to load, the export fails instead of producing a silently broken PDF. The Print panel displays the active local engine's DPI and color mode. Original fonts are rendered to pixels; no live fonts, masks, SVG filters or stroke interpretation are required by the PDF renderer. Inspect the completed pages visually before sending.
