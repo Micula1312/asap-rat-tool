@@ -83,7 +83,6 @@ async function drawSVG(markup,css,g) {
   root.innerHTML=markup;
   if(root.children.length!==1||!root.firstElementChild.classList.contains('print-page'))throw Error('Invalid print page');
   const wrap=doc.createElementNS(xmlNS,'div');
-  wrap.setAttribute('xmlns',xmlNS);
   wrap.style.cssText='position:relative;width:'+g.cw+'px;height:'+g.ch+'px;overflow:hidden;background:white;color:#111;font:16px Arial,Helvetica,sans-serif;';
   const style=doc.createElement('style');style.textContent=css+'\n'+screenCSS;
   wrap.append(style,root);
@@ -91,16 +90,25 @@ async function drawSVG(markup,css,g) {
   if(wrap.querySelector('script,iframe,object,embed'))throw Error('Unexpected non-print element');
   const serialized=new XMLSerializer().serializeToString(wrap);
   const svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+g.W+'" height="'+g.H+'" viewBox="0 0 '+g.cw+' '+g.ch+'" preserveAspectRatio="none"><foreignObject width="'+g.cw+'" height="'+g.ch+'">'+serialized+'</foreignObject></svg>';
-  const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml;charset=utf-8'}));
+  const svgBlob=new Blob([svg],{type:'image/svg+xml;charset=utf-8'});
+  const url=URL.createObjectURL(svgBlob);
   const canvas=document.createElement('canvas');canvas.width=g.W;canvas.height=g.H;
   try {
-    const img=await decodeImage(url);
-    const ctx=canvas.getContext('2d',{alpha:false,willReadFrequently:true,colorSpace:'srgb'});
-    if(!ctx)throw Error('Canvas unavailable');
-    ctx.fillStyle='#fff';ctx.fillRect(0,0,g.W,g.H);ctx.drawImage(img,0,0,g.W,g.H);
-    // Security/compatibility fail closed: do not download on a tainted canvas.
-    const data=ctx.getImageData(0,0,g.W,g.H);
-    return data;
+    async function readPixels(src) {
+      const img=await decodeImage(src);
+      const ctx=canvas.getContext('2d',{alpha:false,willReadFrequently:true,colorSpace:'srgb'});
+      if(!ctx)throw Error('Canvas unavailable');
+      ctx.fillStyle='#fff';ctx.fillRect(0,0,g.W,g.H);ctx.drawImage(img,0,0,g.W,g.H);
+      return ctx.getImageData(0,0,g.W,g.H);
+    }
+    try{return await readPixels(url);}catch(e){
+      if(e.name!=='SecurityError')throw e;
+      // Some browser versions restrict readback for SVG blob URLs, while
+      // supporting the standard self-contained data-URL representation.
+      // All assets are already embedded bytes fetched with CORS.
+      canvas.width=g.W;canvas.height=g.H;
+      return await readPixels(await toData(svgBlob));
+    }
   }finally{URL.revokeObjectURL(url);canvas.width=canvas.height=1;}
 }
 export function mirrorRGB(rgba,g) {
@@ -219,6 +227,7 @@ export async function renderWebPrint(payload,iccFile=null,progress=()=>{}) {
         if(!cache.has(id))cache.set(id,await toData(assets[id]));return cache.get(id);
       });
       const css=await embed(m.css)+'\n'+fontStyle;
+      await checkEmbeddedFonts(css,new Set((p.requiredFonts||[]).filter(f=>!googleFamilies.has(f))));
       let markup=await embed(p.html);
       // QR images are the only externally sourced artwork supported by the print engine.
       markup=await replaceAsync(markup,/https:\/\/api\.qrserver\.com\/v1\/create-qr-code\/[^"'<>\s]+/g,async a=>await toData(await fetchBlob(a[0].replace(/&amp;/g,'&'))));
