@@ -84,7 +84,7 @@ async function drawSVG(markup,css,g) {
   if(root.children.length!==1||!root.firstElementChild.classList.contains('print-page'))throw Error('Invalid print page');
   const wrap=doc.createElementNS(xmlNS,'div');
   wrap.setAttribute('xmlns',xmlNS);
-  wrap.style.cssText='position:relative;width:'+g.cw+'px;height:'+g.ch+'px;overflow:hidden;background:white;';
+  wrap.style.cssText='position:relative;width:'+g.cw+'px;height:'+g.ch+'px;overflow:hidden;background:white;color:#111;font:16px Arial,Helvetica,sans-serif;';
   const style=doc.createElement('style');style.textContent=css+'\n'+screenCSS;
   wrap.append(style,root);
   // Remove editor-only interactive elements from the detached composition.
@@ -164,7 +164,9 @@ export class FlatPDF {
 export async function colorTransform(icc) {
   if(!icc)return {name:'RGB',convert:a=>a,dispose(){}};
   const {instantiate,INTENT_RELATIVE_COLORIMETRIC,cmsInfoDescription}=await import('./vendor/lcms.mjs');
-  const lcms=await instantiate({locateFile:()=>new URL('./vendor/lcms.wasm',import.meta.url).href});
+  const {default:base64}=await import('./vendor/lcms-data.mjs');
+  const wasmBinary=Uint8Array.from(atob(base64),c=>c.charCodeAt(0));
+  const lcms=await instantiate({wasmBinary});
   const source=lcms.cmsCreate_sRGBProfile(),dest=lcms.cmsOpenProfileFromMem(icc,icc.length);
   if(!source||!dest||lcms.cmsGetColorSpaceASCII(dest).trim()!=='CMYK')throw Error('Select a valid CMYK ICC profile');
   const name=lcms.cmsGetProfileInfoASCII(dest,cmsInfoDescription,'en','US');
@@ -182,6 +184,18 @@ export async function testBrowser() {
   const near=(a,b)=>a.every((v,i)=>Math.abs(v-b[i])<6);
   if(!near(pixel(20,20),[80,145,112])||!near(pixel(20,80),[208,96,64])||!near(pixel(80,80),[54,54,54]))throw Error('This browser does not reproduce blend/filter/opacity accurately in web PDF. Use the local print engine.');
 }
+async function checkEmbeddedFonts(css,families) {
+  for (const family of families) {
+    if(!/^[a-zA-Z0-9 ]+$/.test(family))throw Error('Unsupported font name');
+    const g={W:420,H:120,cw:420,ch:120};
+    const style='position:absolute;left:0;width:420px;height:60px;font-size:38px;line-height:60px;color:black;white-space:nowrap;';
+    const label='ASAP Ho ho ho! 0123';
+    const im=await drawSVG('<div class="print-page" style="position:relative;width:420px;height:120px;background:white"><div style="'+style+'top:0;font-family:&quot;'+family+'&quot;,Arial;">'+label+'</div><div style="'+style+'top:60px;font-family:Arial;">'+label+'</div></div>',css,g);
+    let differing=0;
+    for(let i=0;i<420*60;i++)if(Math.abs(im.data[i*4]-im.data[(i+420*60)*4])>30)differing++;
+    if(differing<100)throw Error('Font did not render inside browser PDF: '+family+'. Use the local print engine.');
+  }
+}
 export async function renderWebPrint(payload,iccFile=null,progress=()=>{}) {
   await testBrowser();
   const {manifest:m,assets}=await unpackPrintJob(payload);
@@ -195,6 +209,7 @@ export async function renderWebPrint(payload,iccFile=null,progress=()=>{}) {
     const googleFamilies=new Set(['Anton','Italianno','Mrs Saint Delafield','Pinyon Script','Rye','Sancreek','Alfa Slab One']);
     const required=new Set(m.pages.flatMap(p=>p.requiredFonts||[]).filter(f=>googleFamilies.has(f)));
     const fontStyle=await fontCSS(m.stylesheets||[],required);
+    await checkEmbeddedFonts(fontStyle,required);
     // One page at a time; original data is not copied into a single huge string.
     for(let i=0;i<m.pages.length;i++){
       const p=m.pages[i];progress(i+1,m.pages.length,p.name);
