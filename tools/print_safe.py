@@ -54,6 +54,52 @@ def render_html(job, page):
     policy="default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; img-src https://asap-print.invalid https://api.qrserver.com data:; font-src https://asap-print.invalid https://fonts.gstatic.com data:"
     return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+policy+'">'+links+'<style>'+css+'\n'+SCREEN_CSS+'</style></head><body><main id="print-safe-root">'+markup+'</main></body></html>' 
 
+def mirror_bleed(image, w, h, bleed):
+    """Replace only the outside-trim pixels with reflected composition edges."""
+    from PIL import Image
+    if not bleed:
+        return image
+    W,H=image.size
+    bx=round(W*bleed/w)
+    by=round(H*bleed/h)
+    if bx<1 or by<1 or 2*bx>=W or 2*by>=H:
+        raise ValueError('Invalid raster bleed dimensions')
+    trim=image.crop((bx,by,W-bx,H-by))
+    tw,th=trim.size
+    result=Image.new(image.mode,(W,H))
+    result.paste(trim,(bx,by))
+    result.paste(trim.crop((0,0,bx,th)).transpose(Image.Transpose.FLIP_LEFT_RIGHT),(0,by))
+    result.paste(trim.crop((tw-bx,0,tw,th)).transpose(Image.Transpose.FLIP_LEFT_RIGHT),(W-bx,by))
+    result.paste(result.crop((0,by,W,by+by)).transpose(Image.Transpose.FLIP_TOP_BOTTOM),(0,0))
+    result.paste(result.crop((0,H-2*by,W,H-by)).transpose(Image.Transpose.FLIP_TOP_BOTTOM),(0,H-by))
+    return result
+
+def load_icc(source):
+    """Accept an ICC file or read the embedded CMYK output intent in a supplier PDF."""
+    from PIL import ImageCms
+    from pypdf import PdfReader
+    if not source:
+        return None
+    path=Path(source)
+    if path.suffix.lower()=='.pdf':
+        reader=PdfReader(path)
+        matches=[]
+        for item in reader.trailer['/Root'].get('/OutputIntents',[]):
+            profile=item.get_object().get('/DestOutputProfile')
+            if profile and profile.get_object().get('/N')==4:
+                data=profile.get_object().get_data()
+                if data not in matches:
+                    matches.append(data)
+        if len(matches)!=1:
+            raise ValueError('Supplier PDF must contain exactly one distinct embedded CMYK output profile')
+        data=matches[0]
+    else:
+        data=path.read_bytes()
+    target=ImageCms.getOpenProfile(io.BytesIO(data))
+    if target.profile.xcolor_space.strip()!='CMYK':
+        raise ValueError('Output ICC must be a CMYK profile')
+    return data
+
 def write_pdf(images, dest, w, h, bleed, dpi, icc=None):
     """One opaque, losslessly compressed image per page; no effects/fonts/soft masks."""
     from PIL import Image, ImageCms
@@ -62,7 +108,7 @@ def write_pdf(images, dest, w, h, bleed, dpi, icc=None):
     from pypdf import PdfReader, PdfWriter
     from pypdf.generic import (ArrayObject, NameObject, DecodedStreamObject,
                                DictionaryObject, TextStringObject, NumberObject, RectangleObject)
-    icc_bytes=Path(icc).read_bytes() if icc else None
+    icc_bytes=load_icc(icc)
     target=ImageCms.getOpenProfile(io.BytesIO(icc_bytes)) if icc else None
     if target and target.profile.xcolor_space.strip() != 'CMYK':
         raise ValueError('Output ICC must be a CMYK profile')
@@ -76,6 +122,7 @@ def write_pdf(images, dest, w, h, bleed, dpi, icc=None):
             pic=raw.convert('RGB')
             if min(pic.width/(w/25.4),pic.height/(h/25.4)) < dpi-2:
                 raise ValueError(f'Unexpected low resolution: {pic.size}')
+            pic=mirror_bleed(pic,w,h,bleed)
             if target:
                 pic=ImageCms.profileToProfile(pic,src,target,outputMode='CMYK',renderingIntent=1)
             canvas.drawImage(ImageReader(pic),0,0,width=w*PT,height=h*PT)
@@ -85,6 +132,24 @@ def write_pdf(images, dest, w, h, bleed, dpi, icc=None):
     temp.seek(0)
     writer=PdfWriter(clone_from=PdfReader(temp))
     for page in writer.pages:
+        content=page.get_contents()
+        operations=[]
+        empty_text=False
+        for args,op in content.operations:
+            if op==b'BT':
+                empty_text=True
+                continue
+            if op==b'ET':
+                empty_text=False
+                continue
+            if empty_text:
+                if op in (b'Tj',b'TJ',b"'",b'"'):
+                    raise ValueError('Unexpected text in flattened PDF')
+                continue
+            operations.append((args,op))
+        content.operations=operations
+        page.replace_contents(content)
+        page['/Resources'].pop(NameObject('/Font'),None)
         page.trimbox=RectangleObject([bleed*PT,bleed*PT,(w-bleed)*PT,(h-bleed)*PT])
         page.bleedbox=RectangleObject([0,0,w*PT,h*PT])
     if icc_bytes:
@@ -104,12 +169,18 @@ def write_pdf(images, dest, w, h, bleed, dpi, icc=None):
 def verify_pdf(dest,count,w,h,bleed,dpi,cmyk=False):
     from pypdf import PdfReader
     reader=PdfReader(dest,strict=True)
+    if cmyk:
+        intents=reader.trailer['/Root'].get('/OutputIntents',[])
+        if len(intents)!=1 or '/DestOutputProfile' not in intents[0].get_object():
+            raise ValueError('Missing CMYK output ICC')
     assert len(reader.pages)==count
     for p in reader.pages:
         assert abs(float(p.mediabox.width)-w*PT)<.01 and abs(float(p.mediabox.height)-h*PT)<.01
         assert abs(float(p.trimbox.left)-bleed*PT)<.01
         assert abs(float(p.trimbox.width)-(w-2*bleed)*PT)<.01
         r=p['/Resources']
+        if r.get('/Font'):
+            raise ValueError('Unexpected font resource in flattened PDF')
         if r.get('/ExtGState'):
             raise ValueError('Unexpected transparency state in the PDF')
         commands=[op for _,op in p.get_contents().operations]
@@ -123,7 +194,7 @@ def verify_pdf(dest,count,w,h,bleed,dpi,cmyk=False):
         assert min(int(image['/Width'])/(w/25.4),int(image['/Height'])/(h/25.4)) >= dpi-2
     print(f'PREFLIGHT OK: {count} page(s), {w:g} × {h:g} mm, {dpi} dpi, {"CMYK" if cmyk else "RGB"}, one opaque image per page',flush=True)
 
-def render_job(job, dest, dpi=450, icc=None):
+def render_job(job, dest, dpi=300, icc=None):
     from playwright.sync_api import sync_playwright
     w,h,bleed=read_job(job)
     if dpi not in (300,450,600): raise ValueError('DPI must be 300, 450 or 600')
@@ -183,10 +254,14 @@ def render_job(job, dest, dpi=450, icc=None):
         finally: browser.close()
 
 def serve(port,dpi,icc):
+    profile_name=None
+    if icc:
+        from PIL import ImageCms
+        profile_name=ImageCms.getProfileDescription(ImageCms.getOpenProfile(io.BytesIO(load_icc(icc)))).strip()
     class Handler(SimpleHTTPRequestHandler):
         def do_GET(self):
             if self.path=='/__print_safe_status':
-                data=json.dumps({'print_safe':1,'dpi':dpi,'color':'CMYK' if icc else 'RGB'}).encode('utf-8')
+                data=json.dumps({'print_safe':1,'dpi':dpi,'color':'CMYK' if icc else 'RGB','profile':profile_name}).encode('utf-8')
                 self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
             else: super().do_GET()
         def do_POST(self):
@@ -214,8 +289,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('job',nargs='?',type=Path,help='Print-safe job JSON (omit for local server)')
     parser.add_argument('--output','-o',type=Path,default=Path('ASAP-2027-PRINT-SAFE.pdf'))
-    parser.add_argument('--dpi',type=int,choices=(300,450,600),default=450)
-    parser.add_argument('--icc',type=Path,help='CMYK ICC profile supplied by the print provider; omit for RGB master')
+    parser.add_argument('--dpi',type=int,choices=(300,450,600),default=300)
+    parser.add_argument('--icc',type=Path,help='CMYK ICC file or supplier PDF with an embedded CMYK output intent; omit for RGB master')
     parser.add_argument('--port',type=int,default=8080)
     args=parser.parse_args()
     if args.job: render_job(json.loads(args.job.read_text(encoding='utf-8')),args.output,args.dpi,args.icc)
