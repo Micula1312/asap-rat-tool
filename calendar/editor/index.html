@@ -519,7 +519,7 @@ async function exportPrintSafe(printPackage,jobOnly=false,shield=null){
     a.href=url;a.download='ASAP-2027-print-safe-job.asapjob';a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);
     return;
   }
-  const {renderWebPrint}=await import('./print-web.mjs?v=20261217');
+  const {renderWebPrint}=await import('./print-web.mjs?v=20261217b');
   const profile=await webProfileReady;
   const result=await renderWebPrint(payload,profile,(n,total,name)=>{if(shield)shield.textContent='WEB PDF / '+n+' OF '+total+' — '+name+' — KEEP TAB OPEN';});
   if(await result.blob.slice(0,5).text()!=='%PDF-')throw Error('Invalid web PDF');
